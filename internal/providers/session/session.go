@@ -22,7 +22,7 @@ func init() {
 		if cmd == "" {
 			return nil, errors.New("session provider " + name + ": settings.command is required")
 		}
-		p := &Provider{name: name, command: cmd, args: strings.Fields(s.String("args", "")),
+		p := &Provider{name: name, command: cmd, args: strings.Fields(s.String("args", "")), envNames: splitNames(s.String("env", "")),
 			cfgMulti: strings.EqualFold(s.String("multi_user", "false"), "true")}
 		if _, err := p.get(); err != nil {
 			return nil, err
@@ -33,9 +33,9 @@ func init() {
 
 // Provider multiplexes requests over one adapter process.
 type Provider struct {
-	name, command string
-	args          []string
-	cfgMulti      bool
+	name, command  string
+	args, envNames []string
+	cfgMulti       bool
 
 	mu        sync.Mutex
 	cur       *proc
@@ -77,7 +77,7 @@ func (p *Provider) get() (*proc, error) {
 	if p.cur != nil && p.cur.alive() {
 		return p.cur, nil
 	}
-	c, err := startProc(p.command, p.args)
+	c, err := startProc(p.command, p.args, p.envNames)
 	if err != nil {
 		return nil, err
 	}
@@ -124,25 +124,77 @@ func (p *Provider) Serve(ctx context.Context, req *plugin.Request, w http.Respon
 		return plugin.Usage{}, err
 	}
 	defer release()
+	// The adapter is always consumed to done/error, even if the client leaves,
+	// so usage is returned (or estimated from the streamed text).
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sse.MaxUpstream)
+	defer cancel()
+	streamed := 0
 	next := func() (msg, error) {
-		select {
-		case m := <-c.ch:
-			return m, nil
-		case <-pr.dead:
-			select { // drain anything delivered just before exit
-			case m := <-c.ch:
+		for {
+			if m, ok := c.pop(); ok {
+				if m.Type == "delta" {
+					streamed += len(m.Text)
+				}
 				return m, nil
-			default:
 			}
-			return msg{}, errors.New("adapter exited")
-		case <-ctx.Done():
-			return msg{}, ctx.Err()
+			select {
+			case <-c.sig:
+			case <-pr.dead:
+				if m, ok := c.pop(); ok { // drain anything delivered just before exit
+					return m, nil
+				}
+				return msg{}, errors.New("adapter exited")
+			case <-dctx.Done():
+				return msg{}, dctx.Err()
+			}
 		}
 	}
+	gw := &guardedWriter{ResponseWriter: w, ctx: ctx}
+	var u plugin.Usage
 	if req.Wire == plugin.WireAnthropic {
-		return serveAnthropic(req, w, next)
+		u, err = serveAnthropic(req, gw, next)
+	} else {
+		u, err = serveResponses(req, gw, next)
 	}
-	return serveResponses(req, w, next)
+	if ctx.Err() != nil && u == (plugin.Usage{}) {
+		u.OutputTokens = int64(streamed+3) / 4
+	}
+	return u, err
+}
+
+func splitNames(s string) []string {
+	var out []string
+	for _, n := range strings.Split(s, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// guardedWriter drops writes once the client's context is cancelled.
+type guardedWriter struct {
+	http.ResponseWriter
+	ctx context.Context
+}
+
+func (g *guardedWriter) Write(b []byte) (int, error) {
+	if g.ctx.Err() != nil {
+		return len(b), nil
+	}
+	return g.ResponseWriter.Write(b)
+}
+
+func (g *guardedWriter) WriteHeader(code int) {
+	if g.ctx.Err() == nil {
+		g.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (g *guardedWriter) Flush() {
+	if f, ok := g.ResponseWriter.(http.Flusher); ok && g.ctx.Err() == nil {
+		f.Flush()
+	}
 }
 
 func countTokens(req *plugin.Request, w http.ResponseWriter) error {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 type msg struct {
@@ -62,6 +63,9 @@ func main() {
 					t = " " + t
 				}
 				send(map[string]any{"id": m.ID, "type": "delta", "text": t})
+			}
+			if strings.HasPrefix(last, "__slow__") {
+				time.Sleep(400 * time.Millisecond)
 			}
 			send(map[string]any{"id": m.ID, "type": "done", "stop_reason": "end_turn",
 				"usage": map[string]any{"input_tokens": in, "output_tokens": len(ws)}})

@@ -7,11 +7,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Enforc3rr/agent-proxy/internal/plugin"
 )
@@ -225,5 +227,78 @@ func TestCloseAndMissingCommand(t *testing.T) {
 	}
 	if _, err := plugin.New("session", "x", plugin.Settings{"command": "/nonexistent/adapter"}); err == nil {
 		t.Fatal("want error for bad command")
+	}
+}
+
+func TestSlowConsumerDoesNotBlockOthers(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "adapter.sh")
+	src := `#!/bin/sh
+echo '{"type":"hello","name":"x","multi_user":true}'
+while read -r line; do
+  id=$(echo "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+  case "$line" in
+  *flood*) i=0; while [ $i -lt 300 ]; do echo "{\"id\":\"$id\",\"type\":\"delta\",\"text\":\"x\"}"; i=$((i+1)); done ;;
+  esac
+  echo "{\"id\":\"$id\",\"type\":\"done\"}"
+done
+`
+	if err := os.WriteFile(script, []byte(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pr, err := startProc(script, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.kill()
+	slow, relSlow, err := pr.send(map[string]any{"note": "flood"}) // never consumed
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relSlow()
+	fast, relFast, err := pr.send(map[string]any{"note": "quick"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relFast()
+	deadline := time.After(5 * time.Second)
+	for {
+		if m, ok := fast.pop(); ok {
+			if m.Type != "done" {
+				t.Fatal(m)
+			}
+			break
+		}
+		select {
+		case <-fast.sig:
+		case <-deadline:
+			t.Fatal("fast request blocked behind slow consumer")
+		}
+	}
+	slow.mu.Lock()
+	n := len(slow.q)
+	slow.mu.Unlock()
+	if n != 301 {
+		t.Fatalf("slow queue has %d", n)
+	}
+}
+
+func TestDisconnectStillReturnsAdapterUsage(t *testing.T) {
+	p, _ := newProv(t, plugin.Settings{"multi_user": "true"})
+	ctx, cancel := context.WithCancel(context.Background())
+	rec := httptest.NewRecorder()
+	body := `{"model":"echo","stream":true,"max_tokens":9,"messages":[{"role":"user","content":"__slow__ one two three four"}]}`
+	go func() { time.Sleep(150 * time.Millisecond); cancel() }()
+	u, err := p.Serve(ctx, &plugin.Request{Wire: plugin.WireAnthropic, Model: "echo", Path: "/v1/messages", Body: []byte(body), Stream: true}, rec)
+	if err != nil || u.OutputTokens != 5 || u.InputTokens != 5 {
+		t.Fatalf("%+v %v", u, err)
+	}
+}
+
+func TestAdapterEnvIsMinimal(t *testing.T) {
+	t.Setenv("SECRET_UPSTREAM_KEY", "s3")
+	t.Setenv("LISTED_VAR", "ok")
+	env := strings.Join(adapterEnv([]string{"LISTED_VAR"}), "\n")
+	if strings.Contains(env, "SECRET_UPSTREAM_KEY") || !strings.Contains(env, "LISTED_VAR=ok") || !strings.Contains(env, "PATH=") {
+		t.Fatal(env)
 	}
 }

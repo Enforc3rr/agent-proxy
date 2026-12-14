@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"sync"
@@ -26,9 +27,34 @@ type msg struct {
 	Models     []string     `json:"models"`
 }
 
+// call is one in-flight request. Its queue is unbounded so the reader
+// goroutine never blocks on a slow consumer.
 type call struct {
-	ch   chan msg
-	done chan struct{} // closed when the caller stops listening
+	mu  sync.Mutex
+	q   []msg
+	sig chan struct{} // cap 1, poked on push
+}
+
+func (c *call) push(m msg) {
+	c.mu.Lock()
+	c.q = append(c.q, m)
+	c.mu.Unlock()
+	select {
+	case c.sig <- struct{}{}:
+	default:
+	}
+}
+
+func (c *call) pop() (msg, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.q) == 0 {
+		return msg{}, false
+	}
+	m := c.q[0]
+	c.q[0] = msg{}
+	c.q = c.q[1:]
+	return m, true
 }
 
 // proc is one running adapter process.
@@ -43,8 +69,21 @@ type proc struct {
 	hello   msg
 }
 
-func startProc(command string, args []string) (*proc, error) {
+// adapterEnv is the minimal environment handed to adapters: no upstream API
+// keys unless their names are listed in the provider's `env` setting.
+func adapterEnv(extra []string) []string {
+	var env []string
+	for _, k := range append([]string{"PATH", "HOME", "LANG", "TMPDIR"}, extra...) {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
+func startProc(command string, args, envNames []string) (*proc, error) {
 	cmd := exec.Command(command, args...)
+	cmd.Env = adapterEnv(envNames)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -81,10 +120,7 @@ func startProc(command string, args []string) (*proc, error) {
 			if c == nil {
 				continue
 			}
-			select {
-			case c.ch <- m:
-			case <-c.done:
-			}
+			c.push(m)
 		}
 		cmd.Wait()
 	}()
@@ -119,14 +155,13 @@ func (p *proc) kill() {
 
 // send registers a request and writes it. The returned release func must be called.
 func (p *proc) send(req map[string]any) (*call, func(), error) {
-	c := &call{ch: make(chan msg, 64), done: make(chan struct{})}
+	c := &call{sig: make(chan struct{}, 1)}
 	p.mu.Lock()
 	p.nextID++
 	id := "r" + strconv.Itoa(p.nextID)
 	p.pending[id] = c
 	p.mu.Unlock()
 	release := func() {
-		close(c.done)
 		p.mu.Lock()
 		delete(p.pending, id)
 		p.mu.Unlock()
