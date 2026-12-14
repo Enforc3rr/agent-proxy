@@ -1,6 +1,9 @@
-// Package all imports every built-in provider so their init() registers them.
-// The gateway binary imports this package for its side effects.
+// Package all registers every built-in provider.
 package all
 
-// Provider packages are imported here, e.g.:
-// import _ "github.com/Enforc3rr/agent-proxy/internal/providers/anthropic"
+import (
+	_ "github.com/Enforc3rr/agent-proxy/internal/providers/anthropic"
+	_ "github.com/Enforc3rr/agent-proxy/internal/providers/gemini"
+	_ "github.com/Enforc3rr/agent-proxy/internal/providers/openai"
+	_ "github.com/Enforc3rr/agent-proxy/internal/providers/session"
+)
