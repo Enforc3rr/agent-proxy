@@ -62,7 +62,7 @@ func (p *Provider) Serve(ctx context.Context, req *plugin.Request, w http.Respon
 
 	var cur usage
 	count := strings.HasSuffix(req.Path, "/count_tokens")
-	err := sse.Do(ctx, p.client, plugin.WireAnthropic, url, hdr, body, w, func(ev sse.Event) {
+	err := sse.Do(ctx, p.client, plugin.WireAnthropic, url, hdr, body, w, false, func(ev sse.Event) {
 		var d struct {
 			Type    string `json:"type"`
 			Message struct {

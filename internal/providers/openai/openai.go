@@ -62,7 +62,7 @@ func (p *Provider) Serve(ctx context.Context, req *plugin.Request, w http.Respon
 	body := sse.RewriteModel(req.Body, req.Model)
 
 	var cur usage
-	err := sse.Do(ctx, p.client, plugin.WireOpenAIResponses, url, hdr, body, w, func(ev sse.Event) {
+	err := sse.Do(ctx, p.client, plugin.WireOpenAIResponses, url, hdr, body, w, false, func(ev sse.Event) {
 		var d struct {
 			Type     string `json:"type"`
 			Response struct {

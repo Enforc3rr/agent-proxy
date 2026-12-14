@@ -207,3 +207,30 @@ func TestMissingKeyAndUnreachable(t *testing.T) {
 		t.Fatal("props")
 	}
 }
+
+func TestClientDisconnectStillMetersUsage(t *testing.T) {
+	release := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":1}}}\n\n")
+		w.(http.Flusher).Flush()
+		<-release
+		io.WriteString(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":77}}\n\n")
+	}))
+	defer up.Close()
+	p := newProv(t, up.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan plugin.Usage, 1)
+	go func() {
+		u, _ := p.Serve(ctx, &plugin.Request{Wire: plugin.WireAnthropic, Model: "m", Path: "/v1/messages", Header: http.Header{}, Body: []byte(`{"model":"m"}`), Stream: true}, httptest.NewRecorder())
+		done <- u
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel() // client disconnects mid-stream
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	u := <-done
+	if u.InputTokens != 11 || u.OutputTokens != 77 {
+		t.Fatalf("%+v", u)
+	}
+}

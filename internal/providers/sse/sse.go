@@ -4,6 +4,7 @@ package sse
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -23,8 +24,13 @@ type Event struct {
 
 // Relay copies an SSE body to w one event at a time, flushing after each event
 // (comments and pings included). fn, if non-nil, is called for events with data.
+//
+// A failed write (client gone) stops writing but not reading: the body is read
+// to the end so fn still sees every event (usage). The first write error is
+// returned once the body is drained.
 func Relay(w http.ResponseWriter, body io.Reader, fn func(Event)) error {
 	fl, _ := w.(http.Flusher)
+	var werr error
 	br := bufio.NewReaderSize(body, 64<<10)
 	var block strings.Builder
 	var ev Event
@@ -34,9 +40,11 @@ func Relay(w http.ResponseWriter, body io.Reader, fn func(Event)) error {
 			return nil
 		}
 		block.WriteString("\n")
-		_, err := io.WriteString(w, block.String())
-		if fl != nil {
-			fl.Flush()
+		if werr == nil {
+			_, werr = io.WriteString(w, block.String())
+			if fl != nil && werr == nil {
+				fl.Flush()
+			}
 		}
 		if len(data) > 0 && fn != nil {
 			ev.Data = strings.Join(data, "\n")
@@ -45,7 +53,7 @@ func Relay(w http.ResponseWriter, body io.Reader, fn func(Event)) error {
 		block.Reset()
 		ev = Event{}
 		data = nil
-		return err
+		return nil
 	}
 	for {
 		line, err := br.ReadString('\n')
@@ -66,34 +74,38 @@ func Relay(w http.ResponseWriter, body io.Reader, fn func(Event)) error {
 			}
 		}
 		if err != nil {
-			e := flush()
+			flush()
 			if err == io.EOF {
-				return e
+				return werr
+			}
+			if werr != nil {
+				return werr
 			}
 			return err
 		}
 	}
 }
 
-var hopByHop = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
+var respAllow = []string{"content-type", "cache-control", "retry-after", "x-should-retry", "request-id", "x-request-id",
+	"anthropic-ratelimit-*", "x-ratelimit-*", "openai-processing-ms"}
 
-// CopyHeaders copies upstream response headers to dst, dropping hop-by-hop
-// headers and, when streaming, Content-Length.
-func CopyHeaders(dst, src http.Header, streaming bool) {
-	skip := map[string]bool{}
-	for _, h := range hopByHop {
-		skip[h] = true
-	}
-	for _, v := range src["Connection"] {
-		for _, f := range strings.Split(v, ",") {
-			skip[http.CanonicalHeaderKey(strings.TrimSpace(f))] = true
+var reqAllow = []string{"content-type", "accept", "anthropic-version", "anthropic-beta", "user-agent", "x-stainless-*",
+	"openai-beta", "x-goog-api-client"}
+
+func allowedHeader(list []string, k string) bool {
+	k = strings.ToLower(k)
+	for _, a := range list {
+		if a == k || (strings.HasSuffix(a, "*") && strings.HasPrefix(k, a[:len(a)-1])) {
+			return true
 		}
 	}
-	if streaming {
-		skip["Content-Length"] = true
-	}
+	return false
+}
+
+// CopyHeaders copies allowlisted upstream response headers to dst.
+func CopyHeaders(dst, src http.Header) {
 	for k, vs := range src {
-		if skip[http.CanonicalHeaderKey(k)] {
+		if !allowedHeader(respAllow, k) {
 			continue
 		}
 		dst.Del(k)
@@ -118,14 +130,14 @@ func NewClient() *http.Client {
 }
 
 // ForwardHeader builds upstream request headers from the downstream ones,
-// removing hop-by-hop and framing headers and any credentials.
+// keeping only an allowlist (no credentials, no Accept-Encoding so the Go
+// transport negotiates and decodes gzip itself).
 func ForwardHeader(in http.Header) http.Header {
-	h := in.Clone()
-	if h == nil {
-		h = http.Header{}
-	}
-	for _, k := range append([]string{"Host", "Content-Length", "Accept-Encoding", "Authorization", "X-Api-Key", "X-Goog-Api-Key"}, hopByHop...) {
-		h.Del(k)
+	h := http.Header{}
+	for k, vs := range in {
+		if allowedHeader(reqAllow, k) {
+			h[http.CanonicalHeaderKey(k)] = append([]string(nil), vs...)
+		}
 	}
 	if h.Get("Content-Type") == "" {
 		h.Set("Content-Type", "application/json")
@@ -150,12 +162,20 @@ func WriteError(w http.ResponseWriter, wire plugin.Wire, status int, msg string)
 	w.Write(b)
 }
 
+// MaxUpstream caps one upstream exchange. The upstream request is detached from
+// the client's cancellation so usage is still read after a disconnect.
+const MaxUpstream = 30 * time.Minute
+
 // Do POSTs body to url and relays the response to w. SSE responses are relayed
-// event by event through onEvent; other 2xx bodies are buffered and passed to
-// onBody. Non-2xx statuses and bodies are passed through untouched.
+// event by event through onEvent; other 2xx bodies are passed to onBody once
+// complete (copied to w as they arrive when chunked is true, buffered otherwise).
+// Non-2xx statuses and bodies are passed through untouched. The upstream body is
+// always read to the end, even if the client has gone away.
 func Do(ctx context.Context, c *http.Client, wire plugin.Wire, url string, hdr http.Header, body []byte, w http.ResponseWriter,
-	onEvent func(Event), onBody func([]byte)) error {
-	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(body)))
+	chunked bool, onEvent func(Event), onBody func([]byte)) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), MaxUpstream)
+	defer cancel()
+	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		WriteError(w, wire, http.StatusInternalServerError, err.Error())
 		return err
@@ -168,7 +188,7 @@ func Do(ctx context.Context, c *http.Client, wire plugin.Wire, url string, hdr h
 	}
 	defer resp.Body.Close()
 	streaming := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
-	CopyHeaders(w.Header(), resp.Header, streaming)
+	CopyHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	if streaming {
 		if resp.StatusCode/100 != 2 {
@@ -176,12 +196,39 @@ func Do(ctx context.Context, c *http.Client, wire plugin.Wire, url string, hdr h
 		}
 		return Relay(w, resp.Body, onEvent)
 	}
-	b, err := io.ReadAll(resp.Body)
-	w.Write(b)
-	if err == nil && resp.StatusCode/100 == 2 && onBody != nil {
+	var b []byte
+	var rerr error
+	if chunked && resp.StatusCode/100 == 2 {
+		fl, _ := w.(http.Flusher)
+		buf := make([]byte, 32<<10)
+		dead := false
+		for {
+			n, e := resp.Body.Read(buf)
+			if n > 0 {
+				b = append(b, buf[:n]...)
+				if !dead {
+					if _, we := w.Write(buf[:n]); we != nil {
+						dead = true
+					} else if fl != nil {
+						fl.Flush()
+					}
+				}
+			}
+			if e != nil {
+				if e != io.EOF {
+					rerr = e
+				}
+				break
+			}
+		}
+	} else {
+		b, rerr = io.ReadAll(resp.Body)
+		w.Write(b)
+	}
+	if rerr == nil && resp.StatusCode/100 == 2 && onBody != nil {
 		onBody(b)
 	}
-	return err
+	return rerr
 }
 
 // RewriteModel sets the top-level "model" field of a JSON body to model when it

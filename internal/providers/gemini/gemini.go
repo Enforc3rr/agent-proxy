@@ -84,7 +84,7 @@ func (p *Provider) Serve(ctx context.Context, req *plugin.Request, w http.Respon
 			cur = *d.U
 		}
 	}
-	err := sse.Do(ctx, p.client, plugin.WireGemini, u, hdr, req.Body, w, func(ev sse.Event) {
+	err := sse.Do(ctx, p.client, plugin.WireGemini, u, hdr, req.Body, w, req.Stream, func(ev sse.Event) {
 		grab([]byte(ev.Data))
 	}, func(b []byte) {
 		if strings.HasPrefix(strings.TrimSpace(string(b)), "[") { // non-SSE stream: array of chunks
