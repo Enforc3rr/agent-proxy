@@ -18,6 +18,8 @@ at serve start).
 - `internal/providers/<type>` — built-in providers; `internal/providers/all` imports them.
 - `internal/config` — YAML config loading.
 - `internal/store` — SQLite (modernc.org/sqlite, pure Go): users, keys, usage log.
+- `internal/admin` — logic shared by CLI and TUI: user form parsing, guardrail-checked save, snippets, provider info, setup-wizard config builder.
+- `internal/tui` — bubbletea admin UI.
 - `internal/gateway` — HTTP server: auth, routing, limits, metering, logging.
 
 ## Config (`agentproxy.yaml`)
@@ -121,3 +123,20 @@ agentproxy snippet NAME --harness claude-code|codex|gemini-cli|opencode [--key K
 agentproxy providers              # configured providers, kind, multi-user, models
 ```
 All admin commands open the same DB the server uses (SQLite WAL, busy timeout).
+
+## TUI
+`agentproxy` (no args) or `agentproxy tui [--config FILE]` opens a bubbletea UI (bubbletea, bubbles, lipgloss).
+- First run: when the config file does not exist a wizard collects listen, public_url, db, providers
+  (anthropic|openai|gemini|session), each provider's `api_key_env` name (or session `command`) and models
+  with prices (presets, editable as `name input output cache_read cache_write`). It builds the config via
+  `admin.Setup.Build`, validates it with `config.Parse`, shows warnings, then writes the file (never
+  overwriting an existing one). Keys are never requested or stored; the UI shows whether each env var is set.
+- Screens: Users, Keys, Usage, Providers, Snippets, Server. Keys: tab/shift+tab or 1-6 switch, `?` help, `q` quit.
+  - Users: spend this period vs budget, tokens vs limit, status; add/edit form covers every user flag;
+    saves go through `admin.SaveUser` (same multi-user guardrail as the CLI) and errors show inline.
+  - Keys: `n` creates a key shown once until dismissed; `r` revokes after a y/N confirm.
+  - Usage: totals by user/model/day and the last 50 requests, re-read from SQLite every 2s.
+  - Providers: kind, multi-user, env var set?, models and prices, config warnings.
+  - Snippets: pick user and harness; optional key insertion (kept in memory only).
+  - Server: `s` starts/stops the gateway in-process (request count shown); if the listen address already
+    answers `/healthz` it reports an external server instead of starting a second one.

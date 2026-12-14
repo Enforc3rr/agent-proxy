@@ -38,5 +38,11 @@ models:
 
 Other commands: `user set|list`, `key revoke`, `providers`. Every command takes `--config FILE` (or `$AGENTPROXY_CONFIG`).
 
+## Terminal UI
+
+`agentproxy` with no arguments (or `agentproxy tui [--config FILE]`) opens an admin UI. If no config exists it runs a setup wizard first: listen address, public URL, DB path, which providers (anthropic, openai, gemini, session), the env var that holds each API key (never the key itself; the wizard shows whether it is set) and models with editable price presets. The result is validated with the same config loader the server uses, and warnings are shown before `agentproxy.yaml` is written.
+
+Screens (tab or 1-6 to switch, `?` help, `q` quit): Users (spend vs budget, tokens vs limit, add/edit/disable, multi-user guardrail errors inline), Keys (new key shown once, revoke with confirm), Usage (live, every 2s), Providers, Snippets, Server (start/stop the gateway inside the TUI, or detects one already running on the port). The CLI commands still work and share the same code (`internal/admin`).
+
 ## License
 MIT
