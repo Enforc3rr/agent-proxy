@@ -366,3 +366,6 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func matches(g, name string) bool { ok, _ := path.Match(g, name); return ok }
+
+// UserMayUse reports whether the user's allowlist matches the model name.
+func UserMayUse(u *store.User, model string) bool { return allowed(u, model) }
