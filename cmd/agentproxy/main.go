@@ -14,15 +14,18 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/Enforc3rr/agent-proxy/internal/admin"
 	"github.com/Enforc3rr/agent-proxy/internal/config"
 	"github.com/Enforc3rr/agent-proxy/internal/gateway"
 	_ "github.com/Enforc3rr/agent-proxy/internal/providers/all"
 	"github.com/Enforc3rr/agent-proxy/internal/store"
+	"github.com/Enforc3rr/agent-proxy/internal/tui"
 )
 
 const usageText = `usage: agentproxy <command> [flags]
 
 commands:
+  tui [--config FILE]       (also: no arguments) terminal admin UI incl. first-run setup
   serve [--config FILE]
   user add NAME [--models 'a*,b'] [--budget USD --period day|week|month|total]
                 [--tokens N --token-period P] [--rpm N] [--concurrency N] [--expires YYYY-MM-DD]
@@ -44,7 +47,10 @@ func main() {
 }
 
 func run(args []string) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+	if len(args) == 0 {
+		return cmdTUI(nil)
+	}
+	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Println(usageText)
 		return nil
 	}
@@ -52,6 +58,8 @@ func run(args []string) error {
 	switch cmd {
 	case "serve":
 		return cmdServe(rest)
+	case "tui":
+		return cmdTUI(rest)
 	case "user", "key":
 		if len(rest) == 0 {
 			return fmt.Errorf("%s: missing subcommand\n%s", cmd, usageText)
@@ -114,6 +122,14 @@ func open(cfgPath string) (*config.Config, *store.Store, error) {
 		return nil, nil, err
 	}
 	return cfg, st, nil
+}
+
+func cmdTUI(args []string) error {
+	fs, cfgPath := newFS("tui")
+	if _, err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	return tui.Run(*cfgPath)
 }
 
 func cmdServe(args []string) error {
@@ -208,12 +224,7 @@ func cmdUserAddSet(args []string, add bool) error {
 		return fmt.Errorf("user %q: %w", pos[0], err)
 	}
 	if set["models"] {
-		u.Models = nil
-		for _, m := range strings.Split(*f.models, ",") {
-			if m = strings.TrimSpace(m); m != "" {
-				u.Models = append(u.Models, m)
-			}
-		}
+		u.Models = admin.ParseModels(*f.models)
 	}
 	if set["budget"] {
 		u.BudgetUSD = *f.budget
@@ -234,14 +245,8 @@ func cmdUserAddSet(args []string, add bool) error {
 		u.MaxConcurrent = *f.conc
 	}
 	if set["expires"] {
-		if *f.expires == "none" || *f.expires == "" {
-			u.ExpiresAt = time.Time{}
-		} else {
-			d, err := time.Parse("2006-01-02", *f.expires)
-			if err != nil {
-				return fmt.Errorf("--expires: %w", err)
-			}
-			u.ExpiresAt = d.Add(24 * time.Hour)
+		if u.ExpiresAt, err = admin.ParseExpiry(*f.expires); err != nil {
+			return fmt.Errorf("--expires: %w", err)
 		}
 	}
 	if *f.disable && *f.enable {
@@ -253,44 +258,11 @@ func cmdUserAddSet(args []string, add bool) error {
 	if *f.enable {
 		u.Disabled = false
 	}
-	if err := checkGuardrail(cfg, st, u); err != nil {
-		return err
-	}
-	if add {
-		err = st.CreateUser(u)
-	} else {
-		err = st.UpdateUser(u)
-	}
-	if err != nil {
+	if err := admin.SaveUser(cfg, st, u, add); err != nil {
 		return err
 	}
 	fmt.Printf("user %s saved (id %d)\n", u.Name, u.ID)
 	return nil
-}
-
-// checkGuardrail applies the multi-user rule as if u were saved.
-func checkGuardrail(cfg *config.Config, st *store.Store, u *store.User) error {
-	users, err := st.ListUsers()
-	if err != nil {
-		return err
-	}
-	var all []*store.User
-	for _, o := range users {
-		if o.Name != u.Name {
-			all = append(all, o)
-		}
-	}
-	all = append(all, u)
-	provs, err := gateway.BuildProviders(cfg)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		for _, p := range provs {
-			p.Close()
-		}
-	}()
-	return gateway.CheckMultiUser(cfg, provs, all)
 }
 
 func cmdUserList(args []string) error {
@@ -460,58 +432,12 @@ func cmdSnippet(args []string) error {
 	if err != nil {
 		return fmt.Errorf("user %q: %w", pos[0], err)
 	}
-	s, err := snippet(*harness, strings.TrimRight(cfg.PublicURL, "/"), *key, cfg, u)
+	s, err := admin.Snippet(*harness, strings.TrimRight(cfg.PublicURL, "/"), *key, cfg, u)
 	if err != nil {
 		return err
 	}
 	fmt.Print(s)
 	return nil
-}
-
-func snippet(harness, base, key string, cfg *config.Config, u *store.User) (string, error) {
-	switch harness {
-	case "claude-code":
-		return fmt.Sprintf("export ANTHROPIC_BASE_URL=%s\nexport ANTHROPIC_AUTH_TOKEN=%s\n", base, key), nil
-	case "codex":
-		model := ""
-		for _, m := range cfg.Models {
-			if !m.IsGlob() && gateway.UserMayUse(u, m.Name) {
-				model = m.Name
-				break
-			}
-		}
-		s := "# ~/.codex/config.toml\n"
-		if model != "" {
-			s += fmt.Sprintf("model = %q\n", model)
-		}
-		s += fmt.Sprintf("model_provider = \"agentproxy\"\n\n[model_providers.agentproxy]\nname = \"agentproxy\"\nbase_url = \"%s/v1\"\nenv_key = \"AGENTPROXY_KEY\"\nwire_api = \"responses\"\n\n# shell:\nexport AGENTPROXY_KEY=%s\n", base, key)
-		return s, nil
-	case "gemini-cli":
-		return fmt.Sprintf("export GOOGLE_GEMINI_BASE_URL=%s\nexport GEMINI_API_KEY=%s\n", base, key), nil
-	case "opencode":
-		var models []string
-		for _, m := range cfg.Models {
-			if !m.IsGlob() && gateway.UserMayUse(u, m.Name) {
-				models = append(models, fmt.Sprintf("        %q: {}", m.Name))
-			}
-		}
-		return fmt.Sprintf(`// opencode.jsonc (best effort; adjust "npm" to the wire your model uses)
-{
-  "$schema": "https://opencode.ai/config.json",
-  "provider": {
-    "agentproxy": {
-      "npm": "@ai-sdk/anthropic",
-      "name": "agentproxy",
-      "options": { "baseURL": "%s/v1", "apiKey": "%s" },
-      "models": {
-%s
-      }
-    }
-  }
-}
-`, base, key, strings.Join(models, ",\n")), nil
-	}
-	return "", fmt.Errorf("unknown harness %q (claude-code|codex|gemini-cli|opencode)", harness)
 }
 
 func cmdProviders(args []string) error {
