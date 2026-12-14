@@ -37,3 +37,6 @@ models:
 ```
 
 Other commands: `user set|list`, `key revoke`, `providers`. Every command takes `--config FILE` (or `$AGENTPROXY_CONFIG`).
+
+## License
+MIT
