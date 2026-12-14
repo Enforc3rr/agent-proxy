@@ -90,3 +90,54 @@ func CheckMultiUser(cfg *config.Config, provs map[string]plugin.Provider, users 
 	}
 	return nil
 }
+
+// usersReaching lists active users whose allowlist reaches any model of provider.
+func usersReaching(cfg *config.Config, provider string, users []*store.User, now time.Time) []string {
+	var out []string
+	for _, u := range users {
+		if !active(u, now) {
+			continue
+		}
+	next:
+		for _, m := range cfg.Models {
+			if m.Provider != provider {
+				continue
+			}
+			for _, g := range u.Models {
+				if overlap(g, m.Name) {
+					out = append(out, u.Name)
+					break next
+				}
+			}
+		}
+	}
+	return out
+}
+
+const reachTTL = 10 * time.Second
+
+type reachEntry struct {
+	n  int
+	at time.Time
+}
+
+// singleUserOK enforces the terms guardrail at request time for providers with
+// MultiUser()==false (users may have been added behind the server's back). The
+// count is cached for reachTTL.
+func (s *Server) singleUserOK(provider string) (bool, error) {
+	now := s.now()
+	s.mu.Lock()
+	e, ok := s.reach[provider]
+	s.mu.Unlock()
+	if !ok || now.Sub(e.at) >= reachTTL || now.Before(e.at) {
+		users, err := s.st.ListUsers()
+		if err != nil {
+			return false, err
+		}
+		e = reachEntry{n: len(usersReaching(s.cfg, provider, users, now)), at: now}
+		s.mu.Lock()
+		s.reach[provider] = e
+		s.mu.Unlock()
+	}
+	return e.n <= 1, nil
+}

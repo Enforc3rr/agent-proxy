@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -425,5 +426,77 @@ func TestInvalidModelNames(t *testing.T) {
 	}
 	if r, _ := e.msg(t, key, "m-one"); r.StatusCode != 200 {
 		t.Fatal(r.StatusCode)
+	}
+}
+
+func TestMultiUserRuntimeCheck(t *testing.T) {
+	e := setup(t, false)
+	k1 := e.user(t, &store.User{Name: "a", Models: []string{"*"}})
+	if r, _ := e.msg(t, k1, "m-one"); r.StatusCode != 200 {
+		t.Fatal(r.StatusCode)
+	}
+	// A second user appears behind the server's back; cached count hides it for 10s.
+	k2 := e.user(t, &store.User{Name: "b", Models: []string{"m-*"}})
+	if r, _ := e.msg(t, k2, "m-one"); r.StatusCode != 200 {
+		t.Fatal("cached", r.StatusCode)
+	}
+	base := time.Now()
+	e.srv.now = func() time.Time { return base.Add(11 * time.Second) }
+	r, b := e.msg(t, k1, "m-one")
+	if r.StatusCode != 403 || !strings.Contains(b, "multiple users") {
+		t.Fatal(r.StatusCode, b)
+	}
+}
+
+func TestRPMNotConsumedByRejectedRequests(t *testing.T) {
+	e := setup(t, true)
+	e.prov.block = make(chan struct{})
+	e.prov.in = make(chan struct{}, 4)
+	key := e.user(t, &store.User{Name: "a", Models: []string{"*"}, RPM: 2, MaxConcurrent: 1})
+	done := make(chan int)
+	go func() { r, _ := e.msg(t, key, "m-one"); done <- r.StatusCode }()
+	<-e.prov.in
+	for i := 0; i < 3; i++ { // rejected by concurrency; must not use RPM slots
+		if r, _ := e.msg(t, key, "m-one"); r.StatusCode != 429 {
+			t.Fatal(r.StatusCode)
+		}
+	}
+	close(e.prov.block)
+	<-done
+	if r, _ := e.msg(t, key, "m-one"); r.StatusCode != 200 {
+		t.Fatal("rpm slots were burned", r.StatusCode)
+	}
+}
+
+func TestUsageInsertRetriesAndDumpsRow(t *testing.T) {
+	e := setup(t, true)
+	key := e.user(t, &store.User{Name: "a", Models: []string{"*"}})
+	calls := 0
+	real := e.srv.insert
+	e.srv.insert = func(u *store.Usage) error {
+		calls++
+		if calls < 3 {
+			return io.ErrClosedPipe
+		}
+		return real(u)
+	}
+	if r, _ := e.msg(t, key, "m-one"); r.StatusCode != 200 {
+		t.Fatal(r.StatusCode)
+	}
+	rows, _ := e.st.ListUsage(0)
+	if calls != 3 || len(rows) != 1 {
+		t.Fatal(calls, len(rows))
+	}
+	calls = -100 // always fail
+	e.srv.insert = func(u *store.Usage) error { calls++; return io.ErrClosedPipe }
+	r, w, _ := os.Pipe()
+	old := os.Stderr
+	os.Stderr = w
+	e.msg(t, key, "m-one")
+	os.Stderr = old
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if !strings.Contains(string(out), `"Model":"m-one"`) || calls != -97 {
+		t.Fatal(calls, string(out))
 	}
 }

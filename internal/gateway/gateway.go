@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -26,9 +27,12 @@ type Server struct {
 	provs map[string]plugin.Provider
 	now   func() time.Time
 
-	mu       sync.Mutex
-	rpm      map[int64][]time.Time
-	inflight map[int64]int
+	mu        sync.Mutex
+	rpm       map[int64][]time.Time
+	inflight  map[int64]int
+	reach     map[string]reachEntry
+	retryUnit time.Duration
+	insert    func(*store.Usage) error
 }
 
 // New builds a server. It fails if the multi-user guardrail is violated.
@@ -40,7 +44,9 @@ func New(cfg *config.Config, st *store.Store, provs map[string]plugin.Provider) 
 	if err := CheckMultiUser(cfg, provs, users); err != nil {
 		return nil, err
 	}
-	return &Server{cfg: cfg, st: st, provs: provs, now: time.Now, rpm: map[int64][]time.Time{}, inflight: map[int64]int{}}, nil
+	srv := &Server{cfg: cfg, st: st, provs: provs, now: time.Now, rpm: map[int64][]time.Time{}, inflight: map[int64]int{}, reach: map[string]reachEntry{}, retryUnit: time.Millisecond}
+	srv.insert = st.InsertUsage
+	return srv, nil
 }
 
 // Close closes all providers.
@@ -258,10 +264,16 @@ func (s *Server) proxy(wire plugin.Wire) http.HandlerFunc {
 			fail(400, "unsupported_wire", fmt.Sprintf("provider %q cannot serve the %s API", res.Model.Provider, wire))
 			return
 		}
-		if secs, ok := s.takeRPM(u); !ok {
-			w.Header().Set("Retry-After", fmt.Sprint(secs))
-			fail(429, "rate_limit_exceeded", fmt.Sprintf("rate limit of %d requests per minute exceeded; retry in %ds", u.RPM, secs))
-			return
+		if !prov.MultiUser() {
+			ok, err := s.singleUserOK(res.Model.Provider)
+			if err != nil {
+				fail(500, "internal_error", "user lookup failed")
+				return
+			}
+			if !ok {
+				fail(403, "multi_user_forbidden", fmt.Sprintf("provider %q does not allow multiple users (terms guardrail) but several users can reach it; the administrator must remove the extra grants", res.Model.Provider))
+				return
+			}
 		}
 		if !s.acquire(u) {
 			w.Header().Set("Retry-After", "1")
@@ -276,6 +288,12 @@ func (s *Server) proxy(wire plugin.Wire) http.HandlerFunc {
 		}
 		if msg != "" {
 			fail(429, "quota_exceeded", msg)
+			return
+		}
+		// RPM last, so rejected requests do not burn a slot.
+		if secs, ok := s.takeRPM(u); !ok {
+			w.Header().Set("Retry-After", fmt.Sprint(secs))
+			fail(429, "rate_limit_exceeded", fmt.Sprintf("rate limit of %d requests per minute exceeded; retry in %ds", u.RPM, secs))
 			return
 		}
 
@@ -300,7 +318,7 @@ func (s *Server) proxy(wire plugin.Wire) http.HandlerFunc {
 			status = 200
 		}
 		row := &store.Usage{
-			Time: start.UTC(), UserID: u.ID, KeyID: k.ID, Provider: prov.Name(), Model: model,
+			Time: s.now().UTC(), UserID: u.ID, KeyID: k.ID, Provider: prov.Name(), Model: model,
 			Wire: string(wire), Path: r.URL.Path, Status: status,
 			InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens,
 			CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
@@ -312,10 +330,22 @@ func (s *Server) proxy(wire plugin.Wire) http.HandlerFunc {
 		if serr != nil {
 			row.Error = serr.Error()
 		}
-		if err := s.st.InsertUsage(row); err != nil {
-			fmt.Printf("agentproxy: usage insert failed: %v\n", err)
-		}
+		s.insertUsage(row)
 	}
+}
+
+// insertUsage writes the row, retrying with backoff; if it still fails the full
+// row goes to stderr as JSON so the spend is not lost.
+func (s *Server) insertUsage(row *store.Usage) {
+	var err error
+	for i := 0; i < 3; i++ {
+		if err = s.insert(row); err == nil {
+			return
+		}
+		time.Sleep(time.Duration(50<<i) * s.retryUnit)
+	}
+	b, _ := json.Marshal(row)
+	fmt.Fprintf(os.Stderr, "agentproxy: usage insert failed after retries: %v; row=%s\n", err, b)
 }
 
 func hasWire(p plugin.Provider, w plugin.Wire) bool {
