@@ -1,0 +1,4 @@
+/agentproxy
+*.db
+*.db-*
+agentproxy.yaml

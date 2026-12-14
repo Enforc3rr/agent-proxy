@@ -1,0 +1,123 @@
+# agentproxy v1 spec
+
+A self-hosted gateway in front of coding agents. It holds upstream credentials,
+gives each person a virtual key, enforces per-person limits and logs usage.
+People point their own harness (Claude Code, Codex CLI, Gemini CLI, OpenCode)
+at it and work normally.
+
+## Terms guardrail
+Pooling one consumer subscription (Claude Pro/Max, ChatGPT Plus/Pro, Antigravity)
+across several people breaches those vendors' terms. agentproxy ships no plugin
+that does that. Every provider declares `MultiUser()`; when it is false the
+gateway lets at most one user hold a grant to it (enforced on `user add/set` and
+at serve start).
+
+## Layout
+- `cmd/agentproxy` — the single binary (serve + admin subcommands).
+- `internal/plugin` — provider contract and registry (do not change without updating this spec).
+- `internal/providers/<type>` — built-in providers; `internal/providers/all` imports them.
+- `internal/config` — YAML config loading.
+- `internal/store` — SQLite (modernc.org/sqlite, pure Go): users, keys, usage log.
+- `internal/gateway` — HTTP server: auth, routing, limits, metering, logging.
+
+## Config (`agentproxy.yaml`)
+```yaml
+listen: 127.0.0.1:8787
+db: ./agentproxy.db
+providers:
+  - name: anthropic-main
+    type: anthropic            # api plugin
+    settings: { api_key_env: ANTHROPIC_API_KEY, base_url: https://api.anthropic.com }
+  - name: openai-main
+    type: openai
+    settings: { api_key_env: OPENAI_API_KEY, base_url: https://api.openai.com }
+  - name: gemini-main
+    type: gemini
+    settings: { api_key_env: GEMINI_API_KEY, base_url: https://generativelanguage.googleapis.com }
+  - name: echo
+    type: session              # session plugin: runs an external CLI adapter
+    settings: { command: agentproxy-session-echo, multi_user: "true" }
+models:                        # name the harness asks for -> provider + pricing (USD per 1M tokens)
+  - name: claude-sonnet-4-5
+    provider: anthropic-main
+    upstream: claude-sonnet-4-5   # optional, defaults to name
+    price: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 }
+  - name: gpt-5-codex
+    provider: openai-main
+    price: { input: 1.25, output: 10, cache_read: 0.125 }
+```
+API keys come only from env vars named in config, never from the file.
+Model `name` may be a glob (`claude-*`) to pass any matching model through; then
+`upstream` must be empty and price applies to all matches.
+
+## Users and limits (SQLite, managed by CLI)
+User: id, name, disabled, expires_at, models allowlist (globs; empty = none),
+budget_usd + budget_period (day|week|month|total), token_limit + token_period,
+rpm, max_concurrent. Keys: `ap-` + 32 random bytes base64url; store SHA-256 only;
+show once. A user may have several keys; keys can be revoked.
+
+Usage log row per request: time, user, key id, provider, model, wire, path,
+status, input/output/cache tokens, cost_usd, latency_ms, error. No bodies.
+
+Periods are calendar UTC (day, ISO week starting Monday, month).
+
+## Request path
+1. Downstream auth: `x-api-key`, `Authorization: Bearer`, `x-goog-api-key`, or `?key=`.
+   Unknown/revoked/disabled/expired → 401 in the wire's error shape.
+2. Parse model: JSON `model` field (anthropic, openai-responses) or path
+   `/v1beta/models/{model}:...` (gemini). Resolve via `models` config.
+3. Check allowlist (403), rpm (429 + retry-after integer seconds), concurrency (429),
+   period budget and token limit already spent (429 with a clear message).
+4. Build `plugin.Request` (strip downstream credentials), call `Provider.Serve`.
+5. Price usage, write usage row, release concurrency slot.
+Errors are returned in the wire's own error JSON shape:
+- anthropic: `{"type":"error","error":{"type":"rate_limit_error","message":"..."}}`
+- openai: `{"error":{"message":"...","type":"...","code":"..."}}`
+- gemini: `{"error":{"code":429,"message":"...","status":"RESOURCE_EXHAUSTED"}}`
+
+Endpoints: `POST /v1/messages`, `POST /v1/messages/count_tokens` (no cost),
+`GET /v1/models` (models the key may use, Anthropic list shape; with
+`?format=openai` OpenAI shape), `POST /v1/responses`,
+`POST /v1beta/models/{model}:generateContent|streamGenerateContent`,
+`GET /healthz`.
+
+## API providers (passthrough)
+Forward body bytes unchanged (except upstream model rename), forward
+`anthropic-version`/`anthropic-beta`/`openai-beta` etc., stream SSE events as
+they arrive with Flush, keep pings. Extract usage:
+- anthropic: `message_start.message.usage` + `message_delta.usage` (stream) or `usage` (JSON);
+  input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens.
+- openai responses: `response.completed` event `response.usage` (stream) or `usage`;
+  input_tokens (minus input_tokens_details.cached_tokens), output_tokens, cached → cache_read.
+- gemini: last `usageMetadata`: promptTokenCount (minus cachedContentTokenCount),
+  candidatesTokenCount + thoughtsTokenCount, cachedContentTokenCount → cache_read.
+
+## Session provider
+Runs a long-lived external adapter process (`command`, args) that speaks JSON
+lines on stdin/stdout. One process per provider instance; requests are
+multiplexed by id. Protocol:
+- gateway → adapter: `{"id":"r1","type":"request","model":"...","user":"u","system":"...","messages":[{"role":"user","content":"text"}],"stream":true}`
+- adapter → gateway: `{"id":"r1","type":"delta","text":"..."}` (0+), then
+  `{"id":"r1","type":"done","usage":{...},"stop_reason":"end_turn"}` or
+  `{"id":"r1","type":"error","message":"..."}`.
+- on start adapter prints `{"type":"hello","name":"...","multi_user":false,"models":["..."]}`;
+  `MultiUser()` is the AND of the adapter's hello and the config setting.
+The session provider translates text-only Anthropic Messages and OpenAI
+Responses requests to this protocol and back (streaming and non-streaming).
+Tool use is not supported in v1: tool definitions are ignored and the
+adapter answers with text. `cmd/agentproxy-session-echo` is the
+reference adapter used in tests.
+
+## CLI
+```
+agentproxy serve [--config agentproxy.yaml]
+agentproxy user add NAME [--models 'claude-*,gpt-5*'] [--budget 20 --period month] [--tokens 5000000 --token-period day] [--rpm 60] [--concurrency 4] [--expires 2027-01-31]
+agentproxy user set NAME [same flags] [--disable|--enable]
+agentproxy user list
+agentproxy key new NAME          # prints key once
+agentproxy key revoke KEYID
+agentproxy usage [--user NAME] [--since 2026-12-01] [--by model|user|day]
+agentproxy snippet NAME --harness claude-code|codex|gemini-cli|opencode [--key KEY]
+agentproxy providers              # configured providers, kind, multi-user, models
+```
+All admin commands open the same DB the server uses (SQLite WAL, busy timeout).
