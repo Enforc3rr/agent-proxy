@@ -106,3 +106,10 @@ func TestArrayStreamAndError(t *testing.T) {
 		t.Fatalf("%d %s", resp.StatusCode, b)
 	}
 }
+
+func TestRewritePathEscapesAndIsLiteral(t *testing.T) {
+	got := rewritePath("/v1beta/models/alias:streamGenerateContent", "a/b?x=$1")
+	if got != "/v1beta/models/a%2Fb%3Fx=$1:streamGenerateContent" {
+		t.Fatal(got)
+	}
+}

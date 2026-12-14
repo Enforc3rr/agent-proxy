@@ -404,3 +404,26 @@ func TestMultiUserGuardrail(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestInvalidModelNames(t *testing.T) {
+	e := setup(t, true)
+	key := e.user(t, &store.User{Name: "a", Models: []string{"*"}})
+	for _, m := range []string{"a/b", "a b", "../x", "a?x=1", strings.Repeat("a", 129)} {
+		if r, _ := e.msg(t, key, m); r.StatusCode != 400 {
+			t.Fatalf("anthropic %q: %d", m, r.StatusCode)
+		}
+	}
+	r, b := e.do(t, "POST", "/v1/responses", map[string]string{"Authorization": "Bearer " + key}, `{"model":"x/y"}`)
+	if r.StatusCode != 400 || !strings.Contains(b, `"code"`) {
+		t.Fatal(r.StatusCode, b)
+	}
+	for _, p := range []string{"/v1beta/models/a%2Fb:generateContent", "/v1beta/models/a%3Fb:generateContent", "/v1beta/models/a:b:generateContent"} {
+		r, b := e.do(t, "POST", p, map[string]string{"x-goog-api-key": key}, `{}`)
+		if r.StatusCode != 400 || !strings.Contains(b, `"status"`) {
+			t.Fatal(p, r.StatusCode, b)
+		}
+	}
+	if r, _ := e.msg(t, key, "m-one"); r.StatusCode != 200 {
+		t.Fatal(r.StatusCode)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -178,6 +179,11 @@ func (s *Server) checkSpent(u *store.User) (string, error) {
 	return "", nil
 }
 
+var (
+	modelRe       = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	geminiModelRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+)
+
 // parseRequest determines model and streaming for the wire.
 func parseRequest(wire plugin.Wire, p string, body []byte) (model string, stream bool, err error) {
 	if wire == plugin.WireGemini {
@@ -187,6 +193,9 @@ func parseRequest(wire plugin.Wire, p string, body []byte) (model string, stream
 			return "", false, fmt.Errorf("expected /v1beta/models/{model}:generateContent|streamGenerateContent")
 		}
 		model = rest[:i]
+		if !geminiModelRe.MatchString(model) {
+			return "", false, fmt.Errorf("invalid model name")
+		}
 		switch rest[i+1:] {
 		case "generateContent", "countTokens":
 		case "streamGenerateContent":
@@ -205,6 +214,9 @@ func parseRequest(wire plugin.Wire, p string, body []byte) (model string, stream
 	}
 	if b.Model == "" {
 		return "", false, fmt.Errorf("missing model")
+	}
+	if !modelRe.MatchString(b.Model) {
+		return "", false, fmt.Errorf("invalid model name")
 	}
 	return b.Model, b.Stream, nil
 }

@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
-	"regexp"
 	"strings"
 
 	"github.com/Enforc3rr/agent-proxy/internal/plugin"
@@ -47,13 +47,19 @@ func (m meta) plugin() plugin.Usage {
 	return plugin.Usage{InputTokens: max(m.Prompt-m.Cached, 0), OutputTokens: m.Cand + m.Thoughts, CacheReadTokens: m.Cached}
 }
 
-var modelInPath = regexp.MustCompile(`(/models/)([^/:?]+)`)
+const modelsPrefix = "/v1beta/models/"
 
+// rewritePath puts model (path-escaped) into a /v1beta/models/{model}:method path.
 func rewritePath(path, model string) string {
-	if model == "" {
+	if model == "" || !strings.HasPrefix(path, modelsPrefix) {
 		return path
 	}
-	return modelInPath.ReplaceAllString(path, "${1}"+model)
+	rest := path[len(modelsPrefix):]
+	method := ""
+	if i := strings.LastIndex(rest, ":"); i >= 0 {
+		method = rest[i:]
+	}
+	return modelsPrefix + url.PathEscape(model) + method
 }
 
 func (p *Provider) Serve(ctx context.Context, req *plugin.Request, w http.ResponseWriter) (plugin.Usage, error) {
@@ -62,9 +68,9 @@ func (p *Provider) Serve(ctx context.Context, req *plugin.Request, w http.Respon
 		sse.WriteError(w, plugin.WireGemini, http.StatusInternalServerError, "provider "+p.name+": env "+p.keyEnv+" is not set")
 		return plugin.Usage{}, os.ErrNotExist
 	}
-	url := p.base + rewritePath(req.Path, req.Model)
+	u := p.base + rewritePath(req.Path, req.Model)
 	if req.Query != "" {
-		url += "?" + req.Query
+		u += "?" + req.Query
 	}
 	hdr := sse.ForwardHeader(req.Header)
 	hdr.Set("x-goog-api-key", key)
@@ -78,7 +84,7 @@ func (p *Provider) Serve(ctx context.Context, req *plugin.Request, w http.Respon
 			cur = *d.U
 		}
 	}
-	err := sse.Do(ctx, p.client, plugin.WireGemini, url, hdr, req.Body, w, func(ev sse.Event) {
+	err := sse.Do(ctx, p.client, plugin.WireGemini, u, hdr, req.Body, w, func(ev sse.Event) {
 		grab([]byte(ev.Data))
 	}, func(b []byte) {
 		if strings.HasPrefix(strings.TrimSpace(string(b)), "[") { // non-SSE stream: array of chunks
