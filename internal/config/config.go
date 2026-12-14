@@ -36,7 +36,7 @@ type Provider struct {
 type Model struct {
 	Name     string `yaml:"name"`
 	Provider string `yaml:"provider"`
-	Upstream string `yaml:"upstream"`
+	Upstream string `yaml:"upstream,omitempty"`
 	Price    Price  `yaml:"price"`
 }
 
@@ -53,7 +53,7 @@ func (m Model) IsGlob() bool {
 type Config struct {
 	Listen    string     `yaml:"listen"`
 	DB        string     `yaml:"db"`
-	PublicURL string     `yaml:"public_url"`
+	PublicURL string     `yaml:"public_url,omitempty"`
 	Providers []Provider `yaml:"providers"`
 	Models    []Model    `yaml:"models"`
 }

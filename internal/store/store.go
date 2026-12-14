@@ -426,3 +426,23 @@ func (s *Store) Report(by string, userID int64, since time.Time) ([]ReportRow, e
 	}
 	return out, rows.Err()
 }
+
+// RecentUsage returns the newest usage rows, newest first.
+func (s *Store) RecentUsage(limit int) ([]Usage, error) {
+	rows, err := s.db.Query(`SELECT ts,user_id,key_id,provider,model,wire,path,status,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_usd,latency_ms,error FROM usage ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Usage
+	for rows.Next() {
+		var u Usage
+		var ts int64
+		if err := rows.Scan(&ts, &u.UserID, &u.KeyID, &u.Provider, &u.Model, &u.Wire, &u.Path, &u.Status, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens, &u.CostUSD, &u.LatencyMS, &u.Error); err != nil {
+			return nil, err
+		}
+		u.Time = time.Unix(ts, 0).UTC()
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
