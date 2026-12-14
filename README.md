@@ -23,9 +23,9 @@ providers:
     type: anthropic
     settings: { api_key_env: ANTHROPIC_API_KEY, base_url: https://api.anthropic.com }
 models:
-  - name: claude-sonnet-4-5
+  - name: claude-sonnet-5-5
     provider: anthropic-main
-    price: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 }
+    price: { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 }
 ```
 
 ```sh

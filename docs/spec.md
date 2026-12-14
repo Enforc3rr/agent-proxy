@@ -40,9 +40,9 @@ providers:
     type: session              # session plugin: runs an external CLI adapter
     settings: { command: agentproxy-session-echo, multi_user: "true" }
 models:                        # name the harness asks for -> provider + pricing (USD per 1M tokens)
-  - name: claude-sonnet-4-5
+  - name: claude-sonnet-5-5
     provider: anthropic-main
-    upstream: claude-sonnet-4-5   # optional, defaults to name
+    upstream: claude-sonnet-5-5   # optional, defaults to name
     price: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 }
   - name: gpt-5-codex
     provider: openai-main

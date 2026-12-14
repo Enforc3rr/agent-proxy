@@ -56,9 +56,9 @@ func Preset(typ string) ProviderSpec {
 	switch typ {
 	case "anthropic":
 		return ProviderSpec{Type: typ, Name: "anthropic-main", EnvVar: "ANTHROPIC_API_KEY", Models: []ModelSpec{
-			{"claude-sonnet-4-5", p(3, 15, 0.3, 3.75)},
-			{"claude-haiku-4-5", p(1, 5, 0.1, 1.25)},
-			{"claude-opus-4-5", p(5, 25, 0.5, 6.25)}}}
+			{"claude-sonnet-5-5", p(2, 10, 0.1, 2.5)},
+			{"claude-haiku-5-5", p(0.1, 0.5, 0.01, 0.125)},
+			{"claude-opus-5-5", p(4, 20, 0.2, 5)}}}
 	case "openai":
 		return ProviderSpec{Type: typ, Name: "openai-main", EnvVar: "OPENAI_API_KEY", Models: []ModelSpec{
 			{"gpt-5-codex", p(1.25, 10, 0.125, 0)},
@@ -138,12 +138,22 @@ func (s Setup) Build() (*config.Config, []byte, error) {
 }
 
 // Write validates and writes the config file; it refuses to overwrite.
-func (s Setup) Write(file string) (*config.Config, error) {
+func (s Setup) Write(file string) (*config.Config, error) { return s.write(file, false) }
+
+// Overwrite is Write but replaces an existing file (for a file the wizard
+// itself wrote earlier in the same session).
+func (s Setup) Overwrite(file string) (*config.Config, error) { return s.write(file, true) }
+
+func (s Setup) write(file string, overwrite bool) (*config.Config, error) {
 	cfg, b, err := s.Build()
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	if overwrite {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	}
+	f, err := os.OpenFile(file, flags, 0o600)
 	if err != nil {
 		return nil, err
 	}

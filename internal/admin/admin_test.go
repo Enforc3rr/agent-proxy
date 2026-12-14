@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -44,5 +45,20 @@ func TestParse(t *testing.T) {
 	}
 	if e, _ := ParseExpiry("none"); !e.IsZero() {
 		t.Fatal("none should clear")
+	}
+}
+
+func TestSetupOverwriteAndMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	s := DefaultSetup()
+	s.Providers = []ProviderSpec{Preset("anthropic")}
+	if _, err := s.Write(path); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+	if _, err := s.Overwrite(path); err != nil {
+		t.Fatal(err)
 	}
 }

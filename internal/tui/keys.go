@@ -10,6 +10,7 @@ import (
 )
 
 type keysMsg struct {
+	uid   int64
 	users []*store.User
 	keys  []*store.Key
 	err   error
@@ -24,6 +25,7 @@ type keysScreen struct {
 	newKey  string // plaintext, shown until dismissed
 	newID   int64
 	confirm bool
+	confID  int64
 	err     string
 }
 
@@ -37,7 +39,7 @@ func (s *keysScreen) Load() tea.Cmd {
 	return func() tea.Msg {
 		us, err := st.ListUsers()
 		if err != nil {
-			return keysMsg{err: err}
+			return keysMsg{uid: uid, err: err}
 		}
 		var ks []*store.Key
 		if uid < 0 && len(us) > 0 {
@@ -46,7 +48,7 @@ func (s *keysScreen) Load() tea.Cmd {
 		if uid >= 0 {
 			ks, err = st.ListKeys(uid)
 		}
-		return keysMsg{users: us, keys: ks, err: err}
+		return keysMsg{uid: uid, users: us, keys: ks, err: err}
 	}
 }
 
@@ -66,12 +68,18 @@ func (s *keysScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch m := msg.(type) {
 	case keysMsg:
 		if m.err == nil {
+			if s.ui < len(s.users) && m.uid != s.users[s.ui].ID {
+				return s, nil // stale result for a previously selected user
+			}
 			s.users, s.keys = m.users, m.keys
 			if s.ui >= len(s.users) {
 				s.ui = 0
 			}
 			if s.ki >= len(s.keys) {
 				s.ki = max(0, len(s.keys)-1)
+			}
+			if s.confirm && (s.ki >= len(s.keys) || s.keys[s.ki].ID != s.confID) {
+				s.confirm = false
 			}
 		}
 		return s, nil
@@ -124,7 +132,7 @@ func (s *keysScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			}
 		case "r":
 			if s.ki < len(s.keys) && s.keys[s.ki].RevokedAt.IsZero() {
-				s.confirm = true
+				s.confirm, s.confID = true, s.keys[s.ki].ID
 			}
 		}
 	}
@@ -159,7 +167,7 @@ func (s *keysScreen) View(w, h int) string {
 		}
 		b.WriteString(line + state + "\n")
 	}
-	if s.confirm {
+	if s.confirm && s.ki < len(s.keys) {
 		b.WriteString("\n" + warnSt.Render(fmt.Sprintf("Revoke key %d? y/N", s.keys[s.ki].ID)))
 	}
 	if s.err != "" {

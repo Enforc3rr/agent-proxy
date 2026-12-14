@@ -142,7 +142,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if a.wiz.done {
 			env, err := Open(a.cfgPath)
 			if err != nil {
-				a.wiz.err = err.Error()
+				a.wiz.err = "config written but could not be opened: " + err.Error() + " (enter retries)"
 				a.wiz.done = false
 				return a, cmd
 			}
@@ -153,12 +153,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if k, ok := msg.(tea.KeyMsg); ok {
 		if k.String() == "ctrl+c" {
-			return a, tea.Quit
+			return a, a.quit()
 		}
 		if !a.screens[a.active].Capturing() {
 			switch k.String() {
 			case "q":
-				return a, tea.Quit
+				return a, a.quit()
 			case "?":
 				a.help = !a.help
 				return a, nil
@@ -189,6 +189,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, c)
 	}
 	return a, tea.Batch(cmds...)
+}
+
+// quit stops the in-process server off the UI goroutine, then exits.
+func (a *App) quit() tea.Cmd {
+	if a.env == nil || a.env.Srv == nil {
+		return tea.Quit
+	}
+	srv := a.env.Srv
+	return func() tea.Msg { srv.Stop(); return tea.Quit() }
 }
 
 const helpText = `agentproxy admin UI

@@ -104,7 +104,7 @@ func TestWizardWritesValidConfig(t *testing.T) {
 	for range a.wiz.edit.Value() {
 		m = press(m, "backspace")
 	}
-	m = typ(m, "claude-sonnet-4-5 4 16")
+	m = typ(m, "claude-sonnet-5-5 4 16")
 	m = press(m, "enter", "n") // save row, next -> review
 	if a.wiz.step != stepReview {
 		t.Fatalf("step %v err %q", a.wiz.step, a.wiz.err)
@@ -304,15 +304,55 @@ func TestServerStartStop(t *testing.T) {
 	env := testEnv(t)
 	a := NewAppEnv(env)
 	var m tea.Model = a
-	m = press(m, "6", "s")
+	m = press(m, "6")
+	m, c := m.Update(key("s"))
+	m = run(m, c)
 	if !env.Srv.Running() {
 		t.Fatalf("not running: %s", a.View())
 	}
 	if !strings.Contains(a.View(), "running in this process") {
 		t.Fatal(a.View())
 	}
-	press(m, "s")
+	m, c = m.Update(key("s"))
+	run(m, c)
 	if env.Srv.Running() {
 		t.Fatal("still running")
+	}
+}
+
+func TestKeysStaleMsgDropped(t *testing.T) {
+	s := newKeys(testEnv(t))
+	s.users = []*store.User{{ID: 1, Name: "a"}, {ID: 2, Name: "b"}}
+	s.ui = 1
+	s.Update(keysMsg{uid: 1, users: s.users, keys: []*store.Key{{ID: 9}}})
+	if len(s.keys) != 0 {
+		t.Fatal("stale keys applied")
+	}
+	s.keys = []*store.Key{{ID: 5}}
+	s.confirm, s.confID = true, 5
+	s.Update(keysMsg{uid: 2, users: s.users, keys: []*store.Key{{ID: 6}}})
+	if s.confirm {
+		t.Fatal("confirm kept after list change")
+	}
+	_ = s.View(80, 20)
+}
+
+func TestWizardRetryAfterOpenFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agentproxy.yaml")
+	a, _ := NewApp(path)
+	a.wiz.basics.in[2].SetValue(filepath.Join(dir, "missing", "x.db")) // DB dir does not exist
+	var m tea.Model = a
+	m = press(m, "enter", "enter", "enter", " ", "enter", "n")
+	m = press(m, "enter")
+	if a.wiz == nil || !strings.Contains(a.wiz.err, "could not be opened") {
+		t.Fatalf("want open error, wiz=%v", a.wiz)
+	}
+	press(m, "enter") // retry must not hit "file exists"
+	if a.wiz == nil || strings.Contains(a.wiz.err, "exist") && !strings.Contains(a.wiz.err, "could not be opened") {
+		t.Fatalf("stuck: %v", a.wiz)
+	}
+	if !strings.Contains(a.wiz.err, "could not be opened") {
+		t.Fatal(a.wiz.err)
 	}
 }

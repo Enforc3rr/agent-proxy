@@ -24,6 +24,7 @@ type serverCtl struct {
 	requests atomic.Int64
 	running  bool
 	err      string
+	busy     bool
 }
 
 func newServerCtl(env *Env) *serverCtl { return &serverCtl{env: env} }
@@ -38,7 +39,7 @@ func (c *serverCtl) Running() bool {
 func (c *serverCtl) Start() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.running {
+	if c.running || c.gw != nil {
 		return nil
 	}
 	cfg := c.env.Cfg
@@ -69,8 +70,16 @@ func (c *serverCtl) Start() error {
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			c.mu.Lock()
-			c.err, c.running = err.Error(), false
+			c.err = err.Error()
+			var gw *gateway.Server
+			if c.srv == srv {
+				gw = c.gw
+				c.srv, c.gw, c.running = nil, nil, false
+			}
 			c.mu.Unlock()
+			if gw != nil {
+				gw.Close()
+			}
 		}
 	}()
 	return nil
@@ -106,10 +115,14 @@ func probe(addr string) bool {
 
 type serverMsg struct{ external bool }
 
+// serverOpMsg reports a finished Start or Stop.
+type serverOpMsg struct{ err error }
+
 type serverScreen struct {
 	env      *Env
 	external bool
 	err      string
+	busy     bool
 }
 
 func newServer(env *Env) *serverScreen { return &serverScreen{env: env} }
@@ -131,18 +144,25 @@ func (s *serverScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch m := msg.(type) {
 	case serverMsg:
 		s.external = m.external
+	case serverOpMsg:
+		s.busy = false
+		if m.err != nil {
+			s.err = m.err.Error()
+		}
+		return s, s.Load()
 	case tea.KeyMsg:
-		if m.String() == "s" {
+		if m.String() == "s" && !s.busy {
 			s.err = ""
 			ctl := s.env.Srv
 			if ctl.Running() {
-				ctl.Stop()
+				s.busy = true
+				return s, func() tea.Msg { ctl.Stop(); return serverOpMsg{} }
 			} else if s.external {
 				s.err = "something is already serving on " + s.env.Cfg.Listen + "; stop it first to run it from here"
-			} else if err := ctl.Start(); err != nil {
-				s.err = err.Error()
+			} else {
+				s.busy = true
+				return s, func() tea.Msg { return serverOpMsg{ctl.Start()} }
 			}
-			return s, s.Load()
 		}
 	}
 	return s, nil

@@ -37,6 +37,7 @@ type wizard struct {
 	warns   []string
 	err     string
 	done    bool
+	wrote   bool // this session wrote w.path, so it may rewrite it
 	quit    bool
 }
 
@@ -104,10 +105,17 @@ func (w *wizard) update(msg tea.Msg) (*wizard, tea.Cmd) {
 		case "esc":
 			w.step = stepModels
 		case "enter", "w":
-			if _, err := w.setup().Write(w.path); err != nil {
+			var err error
+			if w.wrote {
+				_, err = w.setup().Overwrite(w.path)
+			} else {
+				_, err = w.setup().Write(w.path)
+			}
+			if err != nil {
 				w.err = err.Error()
 				return w, nil
 			}
+			w.wrote = true
 			w.done = true
 		}
 	}
