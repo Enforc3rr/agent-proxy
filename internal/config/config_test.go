@@ -63,3 +63,39 @@ func TestValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestGlobCannotShadowAliasPricing(t *testing.T) {
+	_, err := Parse([]byte(`
+providers: [{name: a, type: fake}]
+models:
+  - {name: cheap, provider: a, upstream: claude-opus-9, price: {input: 1}}
+  - {name: "claude-*", provider: a, price: {input: 15}}
+`))
+	if err == nil || !strings.Contains(err.Error(), "claude-opus-9") {
+		t.Fatal(err)
+	}
+	if _, err := Parse([]byte(`
+providers: [{name: a, type: fake}]
+models:
+  - {name: same, provider: a, upstream: claude-opus-9, price: {input: 1}}
+  - {name: "claude-*", provider: a, price: {input: 1}}
+`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestZeroPriceWarning(t *testing.T) {
+	c, err := Parse([]byte(`
+providers: [{name: a, type: fake}]
+models:
+  - {name: free, provider: a}
+  - {name: paid, provider: a, price: {input: 1}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := c.Warnings()
+	if len(w) != 1 || !strings.Contains(w[0], `"free"`) {
+		t.Fatal(w)
+	}
+}

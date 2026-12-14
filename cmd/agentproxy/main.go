@@ -126,6 +126,9 @@ func cmdServe(args []string) error {
 		return err
 	}
 	defer st.Close()
+	for _, w := range cfg.Warnings() {
+		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
 	provs, err := gateway.BuildProviders(cfg)
 	if err != nil {
 		return err
@@ -519,6 +522,9 @@ func cmdProviders(args []string) error {
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		return err
+	}
+	for _, w := range cfg.Warnings() {
+		fmt.Fprintln(os.Stderr, "warning:", w)
 	}
 	provs, err := gateway.BuildProviders(cfg)
 	if err != nil {

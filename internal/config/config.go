@@ -125,7 +125,34 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("model %q: negative price", m.Name)
 		}
 	}
+	// A glob must not pass through the upstream name of an alias model that is
+	// priced differently or lives on another provider (it would bypass that pricing).
+	for _, g := range c.Models {
+		if !g.IsGlob() {
+			continue
+		}
+		for _, e := range c.Models {
+			if e.IsGlob() || e.Upstream == "" || e.Upstream == e.Name {
+				continue
+			}
+			if ok, _ := path.Match(g.Name, e.Upstream); ok && (g.Provider != e.Provider || g.Price != e.Price) {
+				return fmt.Errorf("glob model %q matches the upstream name %q of model %q, which has a different price or provider", g.Name, e.Upstream, e.Name)
+			}
+		}
+	}
 	return nil
+}
+
+// Warnings lists non-fatal config problems (currently: models with a zero price,
+// whose usage would be metered at $0).
+func (c *Config) Warnings() []string {
+	var out []string
+	for _, m := range c.Models {
+		if m.Price == (Price{}) {
+			out = append(out, fmt.Sprintf("model %q has zero price: its usage will cost $0 against budgets", m.Name))
+		}
+	}
+	return out
 }
 
 // Resolved is the result of resolving a requested model name.
