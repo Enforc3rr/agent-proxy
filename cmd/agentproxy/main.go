@@ -36,6 +36,7 @@ commands:
   usage [--user NAME] [--since YYYY-MM-DD] [--by model|user|day]
   snippet NAME --harness claude-code|codex|gemini-cli|opencode [--key KEY]
   providers
+  version                   (also --version)
 
 All commands accept --config FILE (default agentproxy.yaml, or $AGENTPROXY_CONFIG).`
 
@@ -56,6 +57,9 @@ func run(args []string) error {
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
+	case "version", "--version", "-version":
+		fmt.Println(versionString())
+		return nil
 	case "serve":
 		return cmdServe(rest)
 	case "tui":

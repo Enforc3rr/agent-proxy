@@ -1,0 +1,35 @@
+version: 2
+project_name: agentproxy
+builds:
+  - id: agentproxy
+    main: ./cmd/agentproxy
+    binary: agentproxy
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}}
+  - id: agentproxy-session-echo
+    main: ./cmd/agentproxy-session-echo
+    binary: agentproxy-session-echo
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - -s -w
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [README.md, LICENSE, docs/**/*]
+checksum:
+  name_template: checksums.txt
+changelog:
+  sort: asc
