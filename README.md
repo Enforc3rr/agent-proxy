@@ -6,6 +6,24 @@ A self-hosted gateway in front of coding agents (Claude Code, Codex CLI, Gemini 
 
 Pooling one consumer subscription (Claude Pro/Max, ChatGPT Plus/Pro, Antigravity) across several people breaches those vendors' terms. agentproxy ships no plugin that does that. Every provider declares `MultiUser()`. When it is false, at most one enabled user may be allowed to reach it. This is checked on `user add`/`user set` and again at `serve` start, and the command fails if it would be violated.
 
+## Install
+
+On Linux or macOS, one line:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Enforc3rr/agent-proxy/main/install.sh | bash
+```
+
+It downloads the release for your OS and CPU, checks it against the release's `checksums.txt`, and installs `agentproxy` and `agentproxy-session-echo` to `/usr/local/bin` if you can write there, otherwise `~/.local/bin`. With no release yet it builds from source with `go install` (needs Go 1.27+). Settings: `AGENTPROXY_VERSION=v0.1.0` pins a version, `AGENTPROXY_INSTALL_DIR=...` picks the directory, `AGENTPROXY_FROM_SOURCE=1` always builds from source.
+
+With Go:
+
+```sh
+go install github.com/Enforc3rr/agent-proxy/cmd/agentproxy@latest
+```
+
+Release archives for Linux and macOS (amd64, arm64) and Windows (amd64) are attached to each GitHub release. Check the install with `agentproxy --version`.
+
 ## Quickstart
 
 ```sh
