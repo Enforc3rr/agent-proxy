@@ -2,6 +2,8 @@
 
 A self-hosted gateway in front of coding agents (Claude Code, Codex CLI, Gemini CLI, OpenCode). It holds the upstream credentials, gives each person a virtual key, enforces per-person limits (model allowlist, budget, token limit, rpm, concurrency) and logs usage and cost. People point their own harness at it and work normally. Full design: [docs/spec.md](docs/spec.md).
 
+Budgets and token limits are reserved up front: each request reserves its worst-case cost (from `max_tokens`, or `reserve_output_tokens`, default 4096) so concurrent requests cannot overshoot a limit. A request whose worst-case estimate does not fit the remaining headroom is rejected with 429 (lower `max_tokens`); the only overshoot left is actual usage above the estimate.
+
 ## Terms guardrail
 
 Pooling one consumer subscription (Claude Pro/Max, ChatGPT Plus/Pro, Antigravity) across several people breaches those vendors' terms. agentproxy ships no plugin that does that. Every provider declares `MultiUser()`. When it is false, at most one enabled user may be allowed to reach it. This is checked on `user add`/`user set` and again at `serve` start, and the command fails if it would be violated.

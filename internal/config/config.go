@@ -27,6 +27,22 @@ func (p Price) Cost(u plugin.Usage) float64 {
 		float64(u.CacheWriteTokens)*p.CacheWrite) / 1e6
 }
 
+// EstimateCost prices a worst-case reservation: all input at the input price.
+func (p Price) EstimateCost(in, out int64) float64 {
+	return (float64(in)*p.Input + float64(out)*p.Output) / 1e6
+}
+
+// DefaultReserveOutputTokens is used when a request carries no max-token field.
+const DefaultReserveOutputTokens = 4096
+
+// ReserveOutput returns the output-token estimate for requests without max_tokens.
+func (c *Config) ReserveOutput() int64 {
+	if c.ReserveOutputTokens > 0 {
+		return int64(c.ReserveOutputTokens)
+	}
+	return DefaultReserveOutputTokens
+}
+
 type Provider struct {
 	Name     string         `yaml:"name"`
 	Type     string         `yaml:"type"`
@@ -51,11 +67,14 @@ func (m Model) IsGlob() bool {
 }
 
 type Config struct {
-	Listen    string     `yaml:"listen"`
-	DB        string     `yaml:"db"`
-	PublicURL string     `yaml:"public_url,omitempty"`
-	Providers []Provider `yaml:"providers"`
-	Models    []Model    `yaml:"models"`
+	Listen    string `yaml:"listen"`
+	DB        string `yaml:"db"`
+	PublicURL string `yaml:"public_url,omitempty"`
+	// ReserveOutputTokens is the output estimate used for budget reservation
+	// when a request has no max_tokens (default 4096).
+	ReserveOutputTokens int        `yaml:"reserve_output_tokens,omitempty"`
+	Providers           []Provider `yaml:"providers"`
+	Models              []Model    `yaml:"models"`
 }
 
 // Load reads and validates a config file.

@@ -33,6 +33,7 @@ type Server struct {
 	reach     map[string]reachEntry
 	retryUnit time.Duration
 	insert    func(*store.Usage) error
+	ledger    ledger
 }
 
 // New builds a server. It fails if the multi-user guardrail is violated.
@@ -161,30 +162,6 @@ func (s *Server) release(u *store.User) {
 	s.mu.Unlock()
 }
 
-// checkSpent enforces period budget and token limit; returns a message if exceeded.
-func (s *Server) checkSpent(u *store.User) (string, error) {
-	now := s.now()
-	if u.BudgetUSD > 0 {
-		cost, _, err := s.st.Spent(u.ID, store.PeriodStart(u.BudgetPeriod, now))
-		if err != nil {
-			return "", err
-		}
-		if cost >= u.BudgetUSD {
-			return fmt.Sprintf("budget exhausted: $%.4f of $%.2f used this %s", cost, u.BudgetUSD, u.BudgetPeriod), nil
-		}
-	}
-	if u.TokenLimit > 0 {
-		_, tok, err := s.st.Spent(u.ID, store.PeriodStart(u.TokenPeriod, now))
-		if err != nil {
-			return "", err
-		}
-		if tok >= u.TokenLimit {
-			return fmt.Sprintf("token limit exhausted: %d of %d tokens used this %s", tok, u.TokenLimit, u.TokenPeriod), nil
-		}
-	}
-	return "", nil
-}
-
 var (
 	modelRe       = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 	geminiModelRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -281,12 +258,23 @@ func (s *Server) proxy(wire plugin.Wire) http.HandlerFunc {
 			return
 		}
 		defer s.release(u)
-		msg, err := s.checkSpent(u)
+		var rsv *reservation
+		if !strings.HasSuffix(r.URL.Path, "/count_tokens") && !strings.HasSuffix(r.URL.Path, ":countTokens") {
+			rsv = s.estimate(wire, body, res.Model.Price)
+		}
+		msg, reserved, err := s.admit(u, rsv)
 		if err != nil {
 			fail(500, "internal_error", "usage lookup failed")
 			return
 		}
+		if rsv != nil {
+			// Released after the usage row is written (deferred), on every path.
+			defer s.ledger.release(u.ID, rsv)
+		}
 		if msg != "" {
+			if reserved {
+				w.Header().Set("Retry-After", "1")
+			}
 			fail(429, "quota_exceeded", msg)
 			return
 		}

@@ -70,6 +70,19 @@ Periods are calendar UTC (day, ISO week starting Monday, month).
    `/v1beta/models/{model}:...` (gemini). Resolve via `models` config.
 3. Check allowlist (403), rpm (429 + retry-after integer seconds), concurrency (429),
    period budget and token limit already spent (429 with a clear message).
+   Budget reservation: before calling the provider the gateway reserves the request's
+   worst-case cost (input ≈ len(body)/4 tokens at the input price, output = the request's
+   `max_tokens` / `max_output_tokens` / `generationConfig.maxOutputTokens`, else config
+   `reserve_output_tokens`, default 4096). Admitted only if spent + reserved by in-flight
+   requests + estimate <= budget (same for the token limit); otherwise 429 with
+   `retry-after: 1`. A request whose estimate alone does not fit the remaining budget or token headroom
+   is rejected with 429 (message gives the remaining amount and the worst-case estimate, and
+   suggests a lower `max_tokens`), even when nothing else is outstanding. The only overshoot
+   left is actual usage above the estimate (input-token estimate error). Max-token fields are
+   read per wire (anthropic `max_tokens`; openai `max_output_tokens` / `max_completion_tokens` /
+   `max_tokens`; gemini `generationConfig.maxOutputTokens`), may be floats, and are clamped
+   to [0, 2^31]. Admission is serialized per user, not globally. The reservation is released after the usage row
+   is written, on every path (error, panic, client disconnect). In-memory, per process.
 4. Build `plugin.Request` (strip downstream credentials), call `Provider.Serve`.
 5. Price usage, write usage row, release concurrency slot.
 Errors are returned in the wire's own error JSON shape:
