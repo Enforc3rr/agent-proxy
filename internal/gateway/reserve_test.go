@@ -124,21 +124,16 @@ func TestReservationReleasedOnCancel(t *testing.T) {
 	waitLedgerEmpty(t, e)
 }
 
-func TestReservationLastDollars(t *testing.T) {
+func TestReservationEstimateAboveRemainingRejected(t *testing.T) {
 	e := setup(t, true)
-	e.prov.block = make(chan struct{})
-	e.prov.in = make(chan struct{}, 4)
-	// estimate ~$1 but budget is only $0.50: alone it is admitted, a second is not.
+	// estimate ~$1 but budget is only $0.50: rejected even with nothing outstanding.
 	key := e.user(t, &store.User{Name: "r", Models: []string{"*"}, BudgetUSD: 0.5, BudgetPeriod: "day"})
-	done := make(chan int, 2)
-	go func() { done <- post(e, key, big) }()
-	<-e.prov.in
-	if c := post(e, key, big); c != 429 {
-		t.Fatal("second should be rejected", c)
+	r, b := e.do(t, "POST", "/v1/messages", map[string]string{"x-api-key": key}, big)
+	if r.StatusCode != 429 || !strings.Contains(b, "remaining budget $0.5000") || !strings.Contains(b, "worst-case cost $1.") || !strings.Contains(b, "lower max_tokens") || !strings.Contains(b, "rate_limit_error") {
+		t.Fatal(r.StatusCode, b)
 	}
-	close(e.prov.block)
-	if c := <-done; c != 200 {
-		t.Fatal(c)
+	if c := post(e, key, `{"model":"m-one","max_tokens":1000}`); c != 200 {
+		t.Fatal("small request should fit", c)
 	}
 	waitLedgerEmpty(t, e)
 }
@@ -177,14 +172,69 @@ func TestReservationNoLeak(t *testing.T) {
 func TestEstimateMaxTokenFields(t *testing.T) {
 	e := setup(t, true)
 	p := e.srv.cfg.Models[0].Price
-	a := e.srv.estimate("", []byte(`{"max_tokens":1000}`), p)
-	b := e.srv.estimate("", []byte(`{"max_output_tokens":1000}`), p)
-	c := e.srv.estimate("", []byte(`{"generationConfig":{"maxOutputTokens":1000}}`), p)
-	d := e.srv.estimate("", []byte(`{}`), p)
+	a := e.srv.estimate(plugin.WireAnthropic, []byte(`{"max_tokens":1000}`), p)
+	b := e.srv.estimate(plugin.WireOpenAIResponses, []byte(`{"max_output_tokens":1000}`), p)
+	c := e.srv.estimate(plugin.WireGemini, []byte(`{"generationConfig":{"maxOutputTokens":1000}}`), p)
+	d := e.srv.estimate(plugin.WireAnthropic, []byte(`{}`), p)
 	if a.tokens < 1000 || a.tokens > 1010 || b.tokens < 1000 || b.tokens > 1015 || c.tokens < 1000 || c.tokens > 1030 {
 		t.Fatal(a, b, c)
 	}
 	if d.tokens < 4096 {
 		t.Fatal(d)
+	}
+}
+
+func TestEstimateWireSpecificAndFloats(t *testing.T) {
+	e := setup(t, true)
+	p := e.srv.cfg.Models[0].Price
+	tok := func(w plugin.Wire, body string) int64 { return e.srv.estimate(w, []byte(body), p).tokens }
+	// openai max_completion_tokens
+	if n := tok(plugin.WireOpenAIResponses, `{"max_completion_tokens":2000}`); n < 2000 || n > 2020 {
+		t.Fatal(n)
+	}
+	// float-valued
+	if n := tok(plugin.WireAnthropic, `{"max_tokens":1000.0}`); n < 1000 || n > 1020 {
+		t.Fatal(n)
+	}
+	if n := tok(plugin.WireAnthropic, `{"max_tokens":1e3}`); n < 1000 || n > 1020 {
+		t.Fatal(n)
+	}
+	// other wires' fields are ignored: falls back to the 4096 default
+	if n := tok(plugin.WireAnthropic, `{"max_output_tokens":900000}`); n < 4096 || n > 4200 {
+		t.Fatal(n)
+	}
+	if n := tok(plugin.WireGemini, `{"max_tokens":900000}`); n < 4096 || n > 4200 {
+		t.Fatal(n)
+	}
+}
+
+func TestEstimateClampsHugeAndNegative(t *testing.T) {
+	e := setup(t, true)
+	p := e.srv.cfg.Models[0].Price
+	for _, v := range []string{"9223372036854775807", "9223372036854775808", "1e300", "1e999", "99999999999999999999999"} {
+		r := e.srv.estimate(plugin.WireAnthropic, []byte(`{"max_tokens":`+v+`}`), p)
+		if r.tokens < 1<<31 || r.tokens > 1<<31+100 || r.cost <= 0 || r.cost > 1e5 {
+			t.Fatal(v, r)
+		}
+	}
+	for _, v := range []string{"-1", "-9223372036854775808", "0", "-1e999", `"abc"`, "null", "{}"} {
+		r := e.srv.estimate(plugin.WireAnthropic, []byte(`{"max_tokens":`+v+`}`), p)
+		if r.tokens < 4096 || r.tokens > 4200 {
+			t.Fatal(v, r)
+		}
+	}
+	// huge request is rejected, not admitted, under a finite budget
+	key := e.user(t, &store.User{Name: "r", Models: []string{"*"}, BudgetUSD: 100, BudgetPeriod: "day"})
+	if c := post(e, key, `{"model":"m-one","max_tokens":9223372036854775807}`); c != 429 {
+		t.Fatal(c)
+	}
+	waitLedgerEmpty(t, e)
+}
+
+func TestAdmitUsersDoNotShareLock(t *testing.T) {
+	e := setup(t, true)
+	l := &e.srv.ledger
+	if l.userLock(1) == l.userLock(2) || l.userLock(1) != l.userLock(1) {
+		t.Fatal("per-user locks expected")
 	}
 }

@@ -75,9 +75,13 @@ Periods are calendar UTC (day, ISO week starting Monday, month).
    `max_tokens` / `max_output_tokens` / `generationConfig.maxOutputTokens`, else config
    `reserve_output_tokens`, default 4096). Admitted only if spent + reserved by in-flight
    requests + estimate <= budget (same for the token limit); otherwise 429 with
-   `retry-after: 1`. If the estimate alone does not fit but budget remains, the request is
-   admitted when the user has no other reservation outstanding, so a single request can
-   overshoot by its actual-minus-estimate. The reservation is released after the usage row
+   `retry-after: 1`. A request whose estimate alone does not fit the remaining budget or token headroom
+   is rejected with 429 (message gives the remaining amount and the worst-case estimate, and
+   suggests a lower `max_tokens`), even when nothing else is outstanding. The only overshoot
+   left is actual usage above the estimate (input-token estimate error). Max-token fields are
+   read per wire (anthropic `max_tokens`; openai `max_output_tokens` / `max_completion_tokens` /
+   `max_tokens`; gemini `generationConfig.maxOutputTokens`), may be floats, and are clamped
+   to [0, 2^31]. Admission is serialized per user, not globally. The reservation is released after the usage row
    is written, on every path (error, panic, client disconnect). In-memory, per process.
 4. Build `plugin.Request` (strip downstream credentials), call `Provider.Serve`.
 5. Price usage, write usage row, release concurrency slot.
