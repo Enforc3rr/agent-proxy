@@ -33,6 +33,7 @@ type Server struct {
 	reach     map[string]reachEntry
 	retryUnit time.Duration
 	insert    func(*store.Usage) error
+	ledger    ledger
 }
 
 // New builds a server. It fails if the multi-user guardrail is violated.
@@ -281,12 +282,23 @@ func (s *Server) proxy(wire plugin.Wire) http.HandlerFunc {
 			return
 		}
 		defer s.release(u)
-		msg, err := s.checkSpent(u)
+		var rsv *reservation
+		if !strings.HasSuffix(r.URL.Path, "/count_tokens") && !strings.HasSuffix(r.URL.Path, ":countTokens") {
+			rsv = s.estimate(wire, body, res.Model.Price)
+		}
+		msg, reserved, err := s.admit(u, rsv)
 		if err != nil {
 			fail(500, "internal_error", "usage lookup failed")
 			return
 		}
+		if rsv != nil {
+			// Released after the usage row is written (deferred), on every path.
+			defer s.ledger.release(u.ID, rsv)
+		}
 		if msg != "" {
+			if reserved {
+				w.Header().Set("Retry-After", "1")
+			}
 			fail(429, "quota_exceeded", msg)
 			return
 		}
