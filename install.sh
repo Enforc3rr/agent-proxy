@@ -102,7 +102,9 @@ from_source() { # from_source DIR VERSION
 	have go || die "no release binary available and Go is not installed. Install Go 1.27+ (https://go.dev/dl/) and re-run, or wait for a release."
 	local ref="${2:-latest}"
 	say "building $MODULE@$ref with go install"
-	GOBIN="$1" go install "$MODULE@$ref" "$ECHO_MODULE@$ref"
+	local ldflags=""
+	[ "$ref" = latest ] || ldflags="-X main.version=$ref"
+	GOBIN="$1" go install -ldflags "$ldflags" "$MODULE@$ref" "$ECHO_MODULE@$ref"
 }
 
 from_release() { # from_release DIR TAG OS ARCH
@@ -147,7 +149,12 @@ main() {
 	[ -w "$dir" ] || die "$dir is not writable; set AGENTPROXY_INSTALL_DIR to a directory you own"
 
 	tag=""
+	if [ "${AGENTPROXY_VERSION:-}" = latest ]; then
+		AGENTPROXY_VERSION=""
+	fi
 	if [ -n "${AGENTPROXY_VERSION:-}" ]; then
+		printf '%s' "$AGENTPROXY_VERSION" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$' ||
+			die "AGENTPROXY_VERSION must look like v1.2.3 (or be \"latest\"), got: $AGENTPROXY_VERSION"
 		tag="v${AGENTPROXY_VERSION#v}" # accept 0.1.0 as well as v0.1.0
 	fi
 	if [ "${AGENTPROXY_FROM_SOURCE:-}" = 1 ]; then
@@ -165,6 +172,11 @@ main() {
 	fi
 
 	say "installed $("$dir/agentproxy" --version 2>/dev/null || echo agentproxy) to $dir/agentproxy"
+	local found
+	found=$(command -v agentproxy 2>/dev/null || true)
+	if [ -n "$found" ] && [ "$found" != "$dir/agentproxy" ]; then
+		say "warning: 'agentproxy' on your PATH resolves to $found, not the one just installed ($dir/agentproxy)"
+	fi
 	case ":$PATH:" in
 	*":$dir:"*) ;;
 	*) say "$dir is not on your PATH; add this to your shell profile: export PATH=\"$dir:\$PATH\"" ;;
